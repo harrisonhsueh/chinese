@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#1e2420"/>
+  <text x="256" y="138" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="72" font-weight="700" fill="#7cc488">hàn zì</text>
+  <text x="172" y="316" text-anchor="middle" font-family="'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-size="168" font-weight="700" fill="#fbfaf7">汉</text>
+  <text x="344" y="316" text-anchor="middle" font-family="'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', sans-serif" font-size="144" font-weight="600" fill="#9aa8ff">漢</text>
+  <line x1="96" y1="368" x2="416" y2="368" stroke="#3c443e" stroke-width="6" stroke-dasharray="10 10"/>
+  <text x="256" y="436" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="56" font-weight="600" fill="#e5a45c">Chinese</text>
+</svg>

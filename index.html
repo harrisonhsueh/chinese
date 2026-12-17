@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Hanzi Lens">
+  <title>Hanzi Lens — Interlinear Chinese Reader</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script
+    src="https://cdn.jsdelivr.net/npm/opencc-js@1.4.2/dist/umd/full.js"
+    onerror="var s=document.createElement('script');s.src='https://unpkg.com/opencc-js@1.4.2/dist/umd/full.js';document.head.appendChild(s);"
+  ></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="action-row">
+        <div class="brand">汉/漢 Lens <span class="brand-sub">Pinyin · 简繁 · Gloss</span></div>
+        <button id="btnPaste" class="primary" title="Paste screenshot or text from clipboard (Ctrl+V)">📋 Paste</button>
+        <label class="btn-label" title="Upload screenshot or snap photo with camera">
+          📷 Photo / Screenshot
+          <input id="fileInput" type="file" accept="image/*" hidden>
+        </label>
+        <button id="btnToggleText" title="Open text paste box">✍️ Text</button>
+        <div class="spacer"></div>
+        <button id="btnDemoImg" class="pill-sm" title="Preview interactive Xiaohongshu screenshot demo">Demo: Screenshot</button>
+        <button id="btnDemoText" class="pill-sm" title="Preview EV Power Electronics job post demo">Demo: Job Post</button>
+        <button id="btnVocab" title="Saved vocabulary">⭐ <span id="vocabCount">0</span></button>
+        <button id="btnHistory" title="Recent translations">🕘</button>
+        <button id="btnSettings" title="Configure free Gemini API key">
+          <span id="keyDot" class="key-dot"></span> ⚙️ Key
+        </button>
+      </div>
+
+      <div class="toggle-row">
+        <button id="togPinyin" class="on">Pinyin</button>
+        <button id="togPrimary" class="on" title="Switch main large characters between Simplified and Taiwan Traditional">Primary: 简</button>
+        <button id="togAlt" class="on" title="Show opposite Simplified/Traditional character underneath characters that differ">简↔繁 Diff</button>
+        <button id="togGloss" class="on">Word Gloss</button>
+        <button id="togEnglish" class="on">English</button>
+        <button id="togQuiz" title="Blur English & glosses until you tap or hover to check yourself">Quiz Blur</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Collapsible Text Composer -->
+    <section id="composer" class="composer hidden">
+      <textarea id="textInput" placeholder="Paste Chinese text here (WeChat messages, Xiaohongshu captions, EV/power-electronics job postings, menus)..."></textarea>
+      <div class="composer-footer">
+        <span class="hint">Tip: Press <b>Ctrl+V</b> anywhere on the page to translate a copied screenshot or text directly. Inside box: <b>Ctrl+Enter</b> to translate.</span>
+        <div style="display:flex;gap:6px;">
+          <button id="btnClearText">Clear</button>
+          <button id="btnTranslateText" class="primary">Translate Text</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Status / Progress Banner -->
+    <div id="statusBar" class="status-bar">
+      <div id="statusSpinner" class="spinner"></div>
+      <span id="statusText">Analyzing...</span>
+    </div>
+
+    <!-- Document Title & Legend -->
+    <div class="doc-header">
+      <h1 id="docTitle" class="doc-title">Ready</h1>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button id="btnSpeakAll" class="pill-sm" title="Read entire document aloud in Mandarin">🔊 Read All</button>
+        <button id="btnCopyPlain" class="pill-sm" title="Copy plain Chinese + English text">Copy Text</button>
+      </div>
+    </div>
+
+    <div class="legend-bar">
+      <span class="legend-dot"><strong style="color:var(--acc)">Green</strong> = spoken Pinyin (with 一/不 tone sandhi)</span>
+      <span class="legend-dot"><strong style="color:var(--alt)">Blue</strong> = opposite 简/繁 char (only shown when different)</span>
+      <span class="legend-dot"><strong style="color:var(--gloss)">Amber</strong> = word-order gloss (“~” = 的, tap any word for audio &amp; notes)</span>
+    </div>
+
+    <!-- Main Split / Single Workspace -->
+    <div id="workspace" class="workspace">
+      <!-- Screenshot Panel (active when viewing an image) -->
+      <aside id="imagePanel" class="image-panel">
+        <div class="image-toolbar">
+          <button id="btnImgModeSplit" class="on" title="Keep screenshot clean with numbered regions + floating callout on tap">Split + Callout</button>
+          <button id="btnImgModeOverlay" title="Squeeze Pinyin + Hanzi pills directly onto the screenshot (draggable)">On-Image Squeeze</button>
+          <button id="btnOverlayEn" class="pill-sm" style="display:none;" title="Include compact English inside on-image pills">+EN on Image</button>
+          <button id="btnResetDrag" class="pill-sm" style="display:none;" title="Snap dragged overlay pills back to original OCR boxes">Reset Boxes</button>
+          <div class="spacer"></div>
+          <button id="btnWideImage" class="pill-sm" title="Expand screenshot to full width">↔ Wide</button>
+        </div>
+
+        <div class="img-stage-wrap">
+          <div id="imgStage" class="img-stage">
+            <img id="sourceImg" alt="Uploaded Chinese screenshot">
+            <div id="bboxLayer" class="bbox-layer"></div>
+          </div>
+        </div>
+        <div class="hint" style="margin-top:8px;" id="imgHint">
+          Tap any numbered box on the screenshot to pop up its interlinear breakdown, or switch to <b>On-Image Squeeze</b> to overlay Pinyin directly (drag boxes if tight).
+        </div>
+      </aside>
+
+      <!-- Full 5-Layer Interlinear Reader Stream -->
+      <section id="readerStream" class="reader-stream"></section>
+    </div>
+  </main>
+
+  <!-- Tap-a-Word Popover -->
+  <div id="wordPopover" class="word-popover" role="dialog" aria-label="Word details">
+    <div class="wp-top">
+      <div>
+        <div id="wpHanzi" class="wp-hanzi"></div>
+        <div id="wpScripts" class="wp-scripts"></div>
+        <div id="wpPinyin" class="wp-pinyin"></div>
+      </div>
+      <button id="wpClose" class="pill-sm">✕</button>
+    </div>
+    <div id="wpGloss" class="wp-gloss"></div>
+    <div id="wpNote" class="wp-note" style="display:none;"></div>
+    <div class="wp-actions">
+      <button id="wpSpeakCN">🔊 Mandarin (大陆)</button>
+      <button id="wpSpeakTW">🔊 Mandarin (台灣)</button>
+      <button id="wpSave">⭐ Save</button>
+      <button id="wpCopy">Copy</button>
+    </div>
+  </div>
+
+  <!-- Settings Modal (API Key & Model) -->
+  <div id="settingsModal" class="modal-backdrop">
+    <div class="modal">
+      <h2>
+        <span>⚙️ Gemini API Setup (Free Tier)</span>
+        <button data-close="settingsModal" class="pill-sm">✕</button>
+      </h2>
+      <p class="hint" style="margin-top:0;line-height:1.45;">
+        Get a <b>$0 Free Tier</b> developer API key in 20 seconds at
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--acc);font-weight:600;">aistudio.google.com/apikey</a>
+        (no credit card required). Your key stays strictly in <code>localStorage</code> on this device.
+      </p>
+      <div class="field">
+        <label for="apiKeyInput">Gemini API Key</label>
+        <input id="apiKeyInput" type="password" placeholder="AIzaSy..." autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="modelSelect">Model</label>
+        <select id="modelSelect">
+          <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended — fast + accurate OCR/boxes)</option>
+          <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Fastest / highest free quota)</option>
+          <option value="gemini-2.0-flash">gemini-2.0-flash (Fallback Flash)</option>
+          <option value="gemini-2.5-pro">gemini-2.5-pro (Deepest reasoning — slower)</option>
+        </select>
+      </div>
+      <div id="keyTestResult" class="hint" style="margin-bottom:12px;"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+        <button id="btnClearKey">Remove Key</button>
+        <button id="btnTestKey">Test &amp; Load Models</button>
+        <button id="btnSaveSettings" class="primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Saved Vocabulary Modal -->
+  <div id="vocabModal" class="modal-backdrop">
+    <div class="modal">
+      <h2>
+        <span>⭐ Saved Vocabulary</span>
+        <button data-close="vocabModal" class="pill-sm">✕</button>
+      </h2>
+      <div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;">
+        <button id="btnExportTSV" class="pill-sm">Export CSV / Anki TSV</button>
+        <button id="btnExportMD" class="pill-sm">Copy Markdown Table</button>
+      </div>
+      <div id="vocabList"></div>
+    </div>
+  </div>
+
+  <!-- History Modal -->
+  <div id="historyModal" class="modal-backdrop">
+    <div class="modal">
+      <h2>
+        <span>🕘 Recent Translations (Local)</span>
+        <button data-close="historyModal" class="pill-sm">✕</button>
+      </h2>
+      <div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
+        <button id="btnClearHistory" class="pill-sm">Clear All</button>
+      </div>
+      <div id="historyList"></div>
+    </div>
+  </div>
+
+  <!-- Drag & Drop Visual Cue -->
+  <div id="dropOverlay" class="drop-overlay">Drop Chinese Screenshot / Image to Translate</div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

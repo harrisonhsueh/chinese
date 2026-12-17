@@ -1,0 +1,16 @@
+# Local secrets / keys (never commit API keys)
+.env
+.env.*
+*.key
+*secret*
+
+# OS & Editor metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Python / temp
+__pycache__/
+*.pyc

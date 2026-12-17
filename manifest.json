@@ -1,0 +1,17 @@
+{
+  "name": "Hanzi Lens — Interlinear Chinese Reader",
+  "short_name": "Hanzi Lens",
+  "description": "Translate Chinese text and screenshots into interlinear Pinyin, Simplified/Traditional diffs, and word-by-word English glosses.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#fbfaf7",
+  "theme_color": "#1d1d1b",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
