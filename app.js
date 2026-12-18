@@ -190,6 +190,21 @@
       if (HAN_RE.test(ch) || HAN_RE.test(tradChars[idx])) hanIndices.push(idx);
     });
 
+    // Keep embedded English/numeric phrases (e.g. "Tucson", "Science Olympiad", "800V") intact as one token
+    if (hanIndices.length === 0 && !isPunct) {
+      return {
+        raw: z,
+        simpWord: z,
+        tradWord: z,
+        twPhrase: z,
+        pinyin: p,
+        gloss: g,
+        note: n,
+        isPunct: false,
+        chars: [{ simp: z, trad: z, py: p, isHan: false }],
+      };
+    }
+
     const syllables = splitConcatenatedPinyin(p, hanIndices.length);
     let pyCursor = 0;
 
@@ -208,11 +223,6 @@
       return { simp: sCh, trad: tCh, py, isHan };
     });
 
-    // If non-Han token nonetheless had pronunciation provided (rare), attach to first char
-    if (hanIndices.length === 0 && p && !isPunct && chars.length > 0) {
-      chars[0].py = p;
-    }
-
     return {
       raw: z,
       simpWord,
@@ -226,76 +236,159 @@
     };
   }
 
-  // ---------- Gemini REST API Integration ----------
-  const RESPONSE_SCHEMA = {
-    type: "OBJECT",
-    properties: {
-      title: {
+  // ---------- Gemini REST API Integration (Compact Pipe Token Schema) ----------
+  function makeResponseSchema(isImage) {
+    const blockProps = {
+      role: {
         type: "STRING",
-        description: "Short 3-7 word English title summarizing the content.",
+        description: "Either 'heading' or 'body'.",
       },
-      blocks: {
+      en: {
+        type: "STRING",
+        description: "Natural, idiomatic English translation of this entire block/sentence.",
+      },
+      w: {
         type: "ARRAY",
-        description: "Ordered reading blocks (sentences, headings, chat bubbles, or distinct OCR regions).",
-        items: {
-          type: "OBJECT",
-          properties: {
-            role: {
-              type: "STRING",
-              description: "Either 'heading' or 'body'.",
-            },
-            box_2d: {
-              type: "ARRAY",
-              description: "For images only: [ymin, xmin, ymax, xmax] normalized 0-1000 around this Chinese text block.",
-              items: { type: "INTEGER" },
-            },
-            en: {
-              type: "STRING",
-              description: "Natural, idiomatic English translation of this entire block/sentence.",
-            },
-            words: {
-              type: "ARRAY",
-              description: "Word-by-word segmentation of the block in exact original order, including punctuation tokens.",
-              items: {
-                type: "OBJECT",
-                properties: {
-                  z: {
-                    type: "STRING",
-                    description: "Exact characters from source for this word or punctuation token.",
-                  },
-                  p: {
-                    type: "STRING",
-                    description: "Space-separated Pinyin syllables with tone marks (1 syllable per Hanzi; apply spoken sandhi for 一 and 不; empty string for punctuation/ASCII).",
-                  },
-                  g: {
-                    type: "STRING",
-                    description: "Concise contextual English word gloss (1-3 words; use '~' for structural 的; empty string for punctuation/ASCII).",
-                  },
-                  n: {
-                    type: "STRING",
-                    description: "Optional brief note ONLY for slang (e.g. Xiaohongshu terms), idioms, regional TW/Mainland vocab, or engineering terms; otherwise empty string.",
-                  },
-                },
-                required: ["z", "p", "g"],
-              },
-            },
+        description:
+          "Word-by-word tokens in exact source order. Format Chinese words as '漢字|pīn yīn|gloss' (or '漢字|pīn yīn|gloss|note' for slang/technical/idiom notes). For punctuation or English words, output just the token string (e.g. '，' or 'Tucson').",
+        items: { type: "STRING" },
+      },
+    };
+    const requiredFields = ["en", "w"];
+
+    if (isImage) {
+      blockProps.box_2d = {
+        type: "ARRAY",
+        description: "2D bounding box [ymin, xmin, ymax, xmax] normalized 0-1000 around this Chinese text region.",
+        items: { type: "INTEGER" },
+      };
+      requiredFields.push("box_2d");
+    }
+
+    return {
+      type: "OBJECT",
+      properties: {
+        title: {
+          type: "STRING",
+          description: "Short 3-7 word English title summarizing the content.",
+        },
+        blocks: {
+          type: "ARRAY",
+          description: "Ordered reading blocks (sentences, paragraphs, chat bubbles, or distinct OCR regions).",
+          items: {
+            type: "OBJECT",
+            properties: blockProps,
+            required: requiredFields,
           },
-          required: ["en", "words"],
         },
       },
-    },
-    required: ["title", "blocks"],
-  };
+      required: ["title", "blocks"],
+    };
+  }
 
   const SYSTEM_PROMPT_BASE = `You are an expert Mandarin Chinese linguistics & technical reading assistant.
-Segment Chinese text into natural multi-character words (plus separate tokens for punctuation or Latin acronyms like PCB, SiC, MOSFET).
+Segment Chinese text into natural multi-character words (plus separate tokens for punctuation or embedded English phrases/numbers like Tucson, Science Olympiad, PCB, 800V).
+Output each item in "w" using compact pipe format:
+- Chinese word: "漢字|pīn yīn|gloss" (or "漢字|pīn yīn|gloss|note" ONLY when a note helps explain slang, idioms, Taiwan vs Mainland vocab, or engineering/medical terms).
+- Punctuation or English/numbers: output just the literal token (e.g. "，" or "！" or "Tucson").
 Rules:
-1. Keep exact source characters in "z" without omitting anything. Separate punctuation (，。！？、) and Latin words/numbers into their own word items with p="" and g="".
-2. In "p", output lowercase tone-marked Pinyin separated by a single space per Chinese character (e.g. "逆变器" -> "nì biàn qì"). Use context-correct readings for polyphones (多音字 like 行 háng/xíng, 长 cháng/zhǎng, 得 de/děi/dé, 重 zhòng/chóng) and spoken tone sandhi for 一 (yí/yì) and 不 (bú).
-3. In "g", write a super-concise 1-3 word contextual gloss in Chinese word order (e.g. "方案" -> "solutions", structural "的" -> "~", aspect "了" -> "(done)").
-4. Populate "n" ONLY when helpful for slang (Xiaohongshu/internet slang like 种草, 避坑, 不踩雷), idioms, Taiwan vs Mainland vocabulary differences, or power-electronics/engineering terminology; leave "n" empty "" on ordinary words.`;
+1. Preserve 100% of original source characters in exact order (keep Traditional as Traditional, Simplified as Simplified).
+2. Pinyin must be lowercase with tone marks, space-separated 1 syllable per Hanzi (e.g. "小提琴|xiǎo tí qín|violin"). Apply context-correct polyphone readings (行/长/得/重/樂/彈) and spoken sandhi for 一 (yí/yì) and 不 (bú).
+3. Keep "gloss" ultra-concise (1-3 words in Chinese word order; use "~" for structural 的, "(done)" for 了). Never put "|" inside gloss or note.`;
 
-  async function geminiGenerate(parts, extraInstruction, allowAutoUpgrade = true) {
+  function parseCompactWordItem(item) {
+    if (item && typeof item === "object") return item;
+    const str = String(item ?? "");
+    if (!str.includes("|")) {
+      return { z: str, p: "", g: "", n: "" };
+    }
+    const parts = str.split("|");
+    return {
+      z: parts[0] || "",
+      p: (parts[1] || "").trim(),
+      g: (parts[2] || "").trim(),
+      n: parts.slice(3).join(" ").trim(),
+    };
+  }
+
+  function normalizeParsedDoc(parsed) {
+    if (!parsed || typeof parsed !== "object") return { title: "", blocks: [] };
+    const blocks = (Array.isArray(parsed.blocks) ? parsed.blocks : []).map((b) => {
+      const rawList = Array.isArray(b.w) ? b.w : (Array.isArray(b.words) ? b.words : []);
+      return {
+        role: b.role || "body",
+        box_2d: b.box_2d,
+        en: b.en || "",
+        words: rawList.map(parseCompactWordItem).filter((w) => w.z !== ""),
+      };
+    });
+    return {
+      title: parsed.title || "",
+      blocks,
+      truncated: Boolean(parsed.truncated),
+    };
+  }
+
+  // Parses JSON and salvages complete blocks if output was ever truncated at MAX_TOKENS
+  function parseOrSalvageJson(rawText, finishReason) {
+    const cleaned = String(rawText || "")
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "");
+
+    try {
+      return JSON.parse(cleaned);
+    } catch (parseErr) {
+      // Attempt salvage of complete block objects inside "blocks": [ ... ]
+      const titleMatch = cleaned.match(/"title"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+      const title = titleMatch ? JSON.parse(`"${titleMatch[1]}"`) : "Partial Translation";
+      const blocksKeyIdx = cleaned.indexOf('"blocks"');
+      const arrStart = blocksKeyIdx >= 0 ? cleaned.indexOf("[", blocksKeyIdx) : -1;
+
+      const salvagedBlocks = [];
+      if (arrStart >= 0) {
+        let depth = 0;
+        let objStart = -1;
+        let inStr = false;
+        let esc = false;
+        for (let i = arrStart + 1; i < cleaned.length; i++) {
+          const ch = cleaned[i];
+          if (inStr) {
+            if (esc) esc = false;
+            else if (ch === "\\") esc = true;
+            else if (ch === '"') inStr = false;
+            continue;
+          }
+          if (ch === '"') {
+            inStr = true;
+          } else if (ch === "{") {
+            if (depth === 0) objStart = i;
+            depth++;
+          } else if (ch === "}") {
+            depth--;
+            if (depth === 0 && objStart >= 0) {
+              const slice = cleaned.slice(objStart, i + 1);
+              try {
+                salvagedBlocks.push(JSON.parse(slice));
+              } catch {
+                // skip malformed block
+              }
+              objStart = -1;
+            }
+          }
+        }
+      }
+
+      if (salvagedBlocks.length > 0) {
+        return { title, blocks: salvagedBlocks, truncated: true };
+      }
+      const reasonNote = finishReason ? ` (finishReason: ${finishReason})` : "";
+      throw new Error(`Model returned incomplete JSON${reasonNote}: ${parseErr.message}`);
+    }
+  }
+
+  async function geminiGenerate(parts, extraInstruction, opts = {}) {
+    const { isImage = false, allowAutoUpgrade = true, maxTokens = 16384 } = opts;
     if (!state.apiKey) {
       openModal("settingsModal");
       throw new Error("Please paste your free Google AI Studio API key first.");
@@ -304,24 +397,43 @@ Rules:
     const model = state.model || DEFAULT_MODEL;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(state.apiKey)}`;
 
+    const generationConfig = {
+      temperature: 0.2,
+      maxOutputTokens: maxTokens,
+      responseMimeType: "application/json",
+      responseSchema: makeResponseSchema(isImage),
+    };
+    if (model.includes("3.5-flash") || model.includes("3-flash")) {
+      generationConfig.thinkingConfig = { thinkingLevel: "MINIMAL" };
+    }
+
     const body = {
       systemInstruction: {
         parts: [{ text: SYSTEM_PROMPT_BASE + (extraInstruction ? "\n" + extraInstruction : "") }],
       },
       contents: [{ role: "user", parts }],
-      generationConfig: {
-        temperature: 0.2,
-        maxOutputTokens: 8192,
-        responseMimeType: "application/json",
-        responseSchema: RESPONSE_SCHEMA,
-      },
+      generationConfig,
     };
 
-    const res = await fetch(url, {
+    let res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+
+    // Fallback if a model rejects thinkingLevel or 16384 maxOutputTokens
+    if (res.status === 400) {
+      const errText = await res.clone().text();
+      if (/thinking|maxOutputTokens|max_output_tokens/i.test(errText)) {
+        delete body.generationConfig.thinkingConfig;
+        body.generationConfig.maxOutputTokens = 8192;
+        res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      }
+    }
 
     if (!res.ok) {
       let msg = `Gemini API HTTP ${res.status}`;
@@ -339,7 +451,7 @@ Rules:
         if (nextModel && nextModel !== model) {
           state.model = nextModel;
           localStorage.setItem(LS_MODEL, nextModel);
-          return geminiGenerate(parts, extraInstruction, false);
+          return geminiGenerate(parts, extraInstruction, { isImage, allowAutoUpgrade: false, maxTokens });
         }
       }
 
@@ -347,32 +459,32 @@ Rules:
     }
 
     const data = await res.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    const candidate = data?.candidates?.[0];
+    const partsOut = candidate?.content?.parts || [];
+    // Pick the non-thought text part if model emits multiple parts
+    const textPart = partsOut.find((p) => typeof p.text === "string" && !p.thought) || partsOut[0];
+    const rawText = textPart?.text;
     if (!rawText) {
-      throw new Error("Empty response from Gemini (check if image had readable Chinese text).");
+      const reason = candidate?.finishReason || data?.promptFeedback?.blockReason || "empty";
+      throw new Error(`No output text from Gemini (${reason}).`);
     }
-    return JSON.parse(rawText);
+
+    const parsed = parseOrSalvageJson(rawText, candidate?.finishReason);
+    return normalizeParsedDoc(parsed);
   }
 
-  // Split long pasted text into ~420-character chunks so paragraph 1 renders in ~2 seconds
-  function chunkChineseText(text, maxLen = 420) {
-    const lines = text
+  // Split pasted text by paragraph / ~200-char chunks so each call stays small & renders in ~1.5s
+  function chunkChineseText(text, maxLen = 200) {
+    const paragraphs = text
       .split(/\n+/)
       .map((l) => l.trim())
       .filter(Boolean);
     const chunks = [];
-    let current = "";
-    for (const line of lines) {
-      if ((current + "\n" + line).length > maxLen && current) {
-        chunks.push(current);
-        current = line;
-      } else if (line.length > maxLen) {
-        if (current) {
-          chunks.push(current);
-          current = "";
-        }
-        // Split very long single paragraph on sentence-ending punctuation
-        const sentences = line.match(/[^。！？；\n]+[。！？；]?/g) || [line];
+    for (const para of paragraphs) {
+      if (para.length <= maxLen) {
+        chunks.push(para);
+      } else {
+        const sentences = para.match(/[^。！？；\n]+[。！？；”’）]?/g) || [para];
         let sub = "";
         for (const s of sentences) {
           if ((sub + s).length > maxLen && sub) {
@@ -382,12 +494,9 @@ Rules:
             sub += s;
           }
         }
-        if (sub) current = sub;
-      } else {
-        current = current ? current + "\n" + line : line;
+        if (sub) chunks.push(sub);
       }
     }
-    if (current) chunks.push(current);
     return chunks;
   }
 
@@ -395,8 +504,8 @@ Rules:
     const trimmed = rawText.trim();
     if (!trimmed) return;
 
-    const chunks = chunkChineseText(trimmed, 420);
-    showStatus(`Translating text (${chunks.length > 1 ? `chunk 1/${chunks.length}` : "analyzing"})...`, false);
+    const chunks = chunkChineseText(trimmed, 200);
+    showStatus(`Translating text (${chunks.length > 1 ? `paragraph 1/${chunks.length}` : "analyzing"})...`, false);
 
     try {
       state.activeBlockIdx = null;
@@ -410,11 +519,12 @@ Rules:
 
       for (let i = 0; i < chunks.length; i++) {
         if (chunks.length > 1) {
-          showStatus(`Translating paragraph chunk ${i + 1} of ${chunks.length}...`, false);
+          showStatus(`Translating section ${i + 1} of ${chunks.length}...`, false);
         }
         const parsed = await geminiGenerate(
-          [{ text: `Segment and translate each line/sentence of this Chinese text:\n\n${chunks[i]}` }],
-          "Break into one block per paragraph or bullet/sentence. Omit box_2d."
+          [{ text: `Segment and translate this Chinese text:\n\n${chunks[i]}` }],
+          "Break into 1-3 natural sentence blocks. Do NOT omit any characters or sentences.",
+          { isImage: false }
         );
 
         if (i === 0 && parsed.title) {
@@ -491,7 +601,8 @@ Rules:
             text: "Detect all meaningful Chinese text blocks in this screenshot/photo in top-to-bottom reading order. Return tight 2D bounding boxes [ymin, xmin, ymax, xmax] (0-1000 scale) and full word-by-word Pinyin + English gloss segmentation.",
           },
         ],
-        "IMAGE OCR RULES: Group adjacent lines belonging to the same short sentence, title, menu item, or chat bubble into clean blocks (usually 1-2 lines per block so bounding boxes fit tightly). Skip irrelevant phone status bar icons (battery/time/5G) unless essential. Every block MUST include an accurate box_2d [ymin, xmin, ymax, xmax] normalized 0-1000."
+        "IMAGE OCR RULES: Group adjacent lines belonging to the same short sentence, title, menu item, or chat bubble into clean blocks (usually 1-2 lines per block so bounding boxes fit tightly). Skip irrelevant phone status bar icons (battery/time/5G) unless essential. Every block MUST include an accurate box_2d [ymin, xmin, ymax, xmax] normalized 0-1000.",
+        { isImage: true }
       );
 
       state.dragOffsets = {};
