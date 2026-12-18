@@ -5,13 +5,24 @@
   // ---------- Storage Keys & State ----------
   const LS_KEY = "hanzilens_api_key";
   const LS_MODEL = "hanzilens_model";
+  const LS_MODEL_V2 = "hanzilens_model_v2_migrated";
   const LS_PREFS = "hanzilens_prefs";
   const LS_VOCAB = "hanzilens_vocab";
   const LS_HISTORY = "hanzilens_history";
 
+  const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+  let initialModel = localStorage.getItem(LS_MODEL) || DEFAULT_MODEL;
+  if (!localStorage.getItem(LS_MODEL_V2)) {
+    if (initialModel.startsWith("gemini-2.")) {
+      initialModel = DEFAULT_MODEL;
+      localStorage.setItem(LS_MODEL, initialModel);
+    }
+    localStorage.setItem(LS_MODEL_V2, "1");
+  }
+
   const state = {
     apiKey: localStorage.getItem(LS_KEY) || "",
-    model: localStorage.getItem(LS_MODEL) || "gemini-2.5-flash",
+    model: initialModel,
     prefs: Object.assign(
       {
         pinyin: true,
@@ -284,51 +295,33 @@ Rules:
 3. In "g", write a super-concise 1-3 word contextual gloss in Chinese word order (e.g. "方案" -> "solutions", structural "的" -> "~", aspect "了" -> "(done)").
 4. Populate "n" ONLY when helpful for slang (Xiaohongshu/internet slang like 种草, 避坑, 不踩雷), idioms, Taiwan vs Mainland vocabulary differences, or power-electronics/engineering terminology; leave "n" empty "" on ordinary words.`;
 
-  async function geminiGenerate(parts, extraInstruction) {
+  async function geminiGenerate(parts, extraInstruction, allowAutoUpgrade = true) {
     if (!state.apiKey) {
       openModal("settingsModal");
       throw new Error("Please paste your free Google AI Studio API key first.");
     }
 
-    const model = state.model || "gemini-2.5-flash";
+    const model = state.model || DEFAULT_MODEL;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(state.apiKey)}`;
 
-    const makeBody = (includeNoThinking) => {
-      const generationConfig = {
+    const body = {
+      systemInstruction: {
+        parts: [{ text: SYSTEM_PROMPT_BASE + (extraInstruction ? "\n" + extraInstruction : "") }],
+      },
+      contents: [{ role: "user", parts }],
+      generationConfig: {
         temperature: 0.2,
         maxOutputTokens: 8192,
         responseMimeType: "application/json",
         responseSchema: RESPONSE_SCHEMA,
-      };
-      if (includeNoThinking && model.includes("2.5-flash")) {
-        generationConfig.thinkingConfig = { thinkingBudget: 0 };
-      }
-      return {
-        systemInstruction: {
-          parts: [{ text: SYSTEM_PROMPT_BASE + (extraInstruction ? "\n" + extraInstruction : "") }],
-        },
-        contents: [{ role: "user", parts }],
-        generationConfig,
-      };
+      },
     };
 
-    let res = await fetch(url, {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(makeBody(true)),
+      body: JSON.stringify(body),
     });
-
-    // Automatic fallback if selected model doesn't accept thinkingBudget: 0
-    if (res.status === 400 && model.includes("2.5-flash")) {
-      const errClone = await res.clone().text();
-      if (errClone.toLowerCase().includes("thinking")) {
-        res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(makeBody(false)),
-        });
-      }
-    }
 
     if (!res.ok) {
       let msg = `Gemini API HTTP ${res.status}`;
@@ -338,6 +331,18 @@ Rules:
       } catch {
         // ignore parse failure
       }
+
+      // Self-heal if Google retires a model and recommends a replacement (e.g. models/gemini-3.5-flash-lite)
+      if (allowAutoUpgrade && /no longer available|deprecated|not found/i.test(msg)) {
+        const suggested = msg.match(/models\/(gemini-[a-z0-9.\-]+)/i);
+        const nextModel = suggested ? suggested[1] : (model !== DEFAULT_MODEL ? DEFAULT_MODEL : null);
+        if (nextModel && nextModel !== model) {
+          state.model = nextModel;
+          localStorage.setItem(LS_MODEL, nextModel);
+          return geminiGenerate(parts, extraInstruction, false);
+        }
+      }
+
       throw new Error(msg);
     }
 
@@ -1728,7 +1733,14 @@ Rules:
     // Settings Modal
     document.getElementById("btnSettings").addEventListener("click", () => {
       document.getElementById("apiKeyInput").value = state.apiKey;
-      document.getElementById("modelSelect").value = state.model;
+      const sel = document.getElementById("modelSelect");
+      if (!Array.from(sel.options).some((o) => o.value === state.model)) {
+        const opt = document.createElement("option");
+        opt.value = state.model;
+        opt.textContent = state.model;
+        sel.appendChild(opt);
+      }
+      sel.value = state.model;
       document.getElementById("keyTestResult").textContent = "";
       openModal("settingsModal");
     });
@@ -1859,8 +1871,16 @@ Rules:
 
   // ---------- Boot ----------
   window.addEventListener("load", () => {
-    initOpenCC();
-    // Re-render once CDN script finishes if it wasn't ready synchronously
+    if (!initOpenCC()) {
+      const fallbackScript = document.createElement("script");
+      fallbackScript.src = "https://unpkg.com/opencc-js@1.4.2/dist/umd/full.js";
+      fallbackScript.onload = () => {
+        initOpenCC();
+        if (state.doc) renderDocument();
+      };
+      document.head.appendChild(fallbackScript);
+      return;
+    }
     if (state.doc) renderDocument();
   });
 
